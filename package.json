@@ -1,0 +1,53 @@
+{
+  "name": "rn-build-runtime",
+  "version": "1.0.0",
+  "description": "Local-first React Native Android build runtime — generate APKs without Android Studio",
+  "bin": {
+    "rn-build-runtime": "./dist/cli/src/index.js"
+  },
+  "scripts": {
+    "build": "npm run build:server && npm run build:dashboard",
+    "build:server": "tsup cli/src/index.ts server/src/index.ts runtimes/android.ts --format cjs --dts --out-dir dist --external open",
+    "build:dashboard": "cd dashboard && npm install && npm run build",
+    "dev:dashboard": "cd dashboard && npm install && npm run dev",
+    "dev:server": "ts-node -r tsconfig-paths/register server/src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "react-native",
+    "android",
+    "expo",
+    "docker",
+    "build",
+    "apk",
+    "aab",
+    "cli",
+    "tooling"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "chalk": "^4.1.2",
+    "commander": "^12.1.0",
+    "cors": "^2.8.5",
+    "express": "^4.19.2",
+    "open": "^8.4.2"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/node": "^20.14.0",
+    "ts-node": "^10.9.2",
+    "tsconfig-paths": "^4.2.0",
+    "tsup": "^8.1.0",
+    "typescript": "^5.4.5"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "files": [
+    "dist",
+    "docker",
+    "scripts"
+  ]
+}
