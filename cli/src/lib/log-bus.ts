@@ -12,10 +12,26 @@ export interface LogEntry {
 export type BuildPhase =
   | "idle"
   | "validating"
+  | "analyzing"
+  | "resolving"
   | "starting"
   | "building"
   | "complete"
   | "failed";
+
+export interface RuntimeMeta {
+  expoSdk: number | null;
+  jdk: number | null;
+  androidSdk: number | null;
+  gradle: string | null;
+  nodeVersion: string | null;
+  profile: string | null;
+  buildType: "apk" | "aab" | null;
+  signing: boolean;
+  appName: string | null;
+  appVersion: string | null;
+  androidPackage: string | null;
+}
 
 export interface BuildState {
   phase: BuildPhase;
@@ -23,7 +39,22 @@ export interface BuildState {
   completedAt: string | null;
   artifactPath: string | null;
   error: string | null;
+  runtimeMeta: RuntimeMeta;
 }
+
+const emptyRuntime: RuntimeMeta = {
+  expoSdk: null,
+  jdk: null,
+  androidSdk: null,
+  gradle: null,
+  nodeVersion: null,
+  profile: null,
+  buildType: null,
+  signing: false,
+  appName: null,
+  appVersion: null,
+  androidPackage: null,
+};
 
 class LogBus extends EventEmitter {
   private logs: LogEntry[] = [];
@@ -33,6 +64,7 @@ class LogBus extends EventEmitter {
     completedAt: null,
     artifactPath: null,
     error: null,
+    runtimeMeta: { ...emptyRuntime },
   };
 
   push(level: LogLevel, message: string): LogEntry {
@@ -52,6 +84,14 @@ class LogBus extends EventEmitter {
     this.emit("state", this.state);
   }
 
+  setRuntimeMeta(meta: Partial<RuntimeMeta>) {
+    this.state = {
+      ...this.state,
+      runtimeMeta: { ...this.state.runtimeMeta, ...meta },
+    };
+    this.emit("state", this.state);
+  }
+
   getLogs(): LogEntry[] {
     return [...this.logs];
   }
@@ -68,6 +108,7 @@ class LogBus extends EventEmitter {
       completedAt: null,
       artifactPath: null,
       error: null,
+      runtimeMeta: { ...emptyRuntime },
     };
   }
 }

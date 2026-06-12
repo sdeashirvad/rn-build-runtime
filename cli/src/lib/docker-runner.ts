@@ -1,17 +1,13 @@
 import { spawn } from "child_process";
-import * as path from "path";
 import * as fs from "fs";
+import * as path from "path";
 import chalk from "chalk";
 import { logBus } from "./log-bus";
+import { AndroidBuildStrategy, strategyToDockerArgs } from "../../../build-strategies/android-strategy";
+import { analyzeError, formatDiagnosticReport } from "../../../diagnostics/error-analyzer";
 
 const IMAGE_NAME = "rn-build-runtime:android";
 const DOCKERFILE_PATH = path.join(__dirname, "../../../docker/Dockerfile");
-
-export interface DockerBuildOptions {
-  projectDir: string;
-  buildType: "apk" | "aab";
-  outputDir: string;
-}
 
 async function imageExists(): Promise<boolean> {
   return new Promise((resolve) => {
@@ -24,7 +20,7 @@ async function imageExists(): Promise<boolean> {
 
 async function buildImage(): Promise<void> {
   logBus.push("info", "Building Android runtime Docker image (first run — this may take a few minutes)...");
-  console.log(chalk.cyan("  Building Docker image — this takes a few minutes on first run..."));
+  console.log(chalk.cyan("\n  Building Docker image — this takes a few minutes on first run...\n"));
 
   return new Promise((resolve, reject) => {
     const dockerDir = path.dirname(DOCKERFILE_PATH);
@@ -36,7 +32,6 @@ async function buildImage(): Promise<void> {
       const line = data.toString().trim();
       if (line) logBus.push("build", line);
     });
-
     proc.stderr?.on("data", (data: Buffer) => {
       const line = data.toString().trim();
       if (line) logBus.push("build", line);
@@ -50,18 +45,28 @@ async function buildImage(): Promise<void> {
         reject(new Error(`Docker image build failed with exit code ${code}`));
       }
     });
-
     proc.on("error", (err) => reject(err));
   });
 }
 
-export async function runAndroidBuild(options: DockerBuildOptions): Promise<void> {
-  const { projectDir, buildType, outputDir } = options;
+function findArtifact(outputDir: string, ext: ".apk" | ".aab"): string | null {
+  try {
+    const files = fs.readdirSync(outputDir);
+    return files.find((f) => f.endsWith(ext)) ?? null;
+  } catch {
+    return null;
+  }
+}
 
+export async function runBuildStrategy(
+  strategy: AndroidBuildStrategy,
+  projectDir: string,
+  outputDir: string
+): Promise<void> {
   // Ensure output dir exists
   fs.mkdirSync(outputDir, { recursive: true });
 
-  // Build image if not present
+  // Build image if not cached
   const exists = await imageExists();
   if (!exists) {
     await buildImage();
@@ -70,50 +75,35 @@ export async function runAndroidBuild(options: DockerBuildOptions): Promise<void
     console.log(chalk.green("  ✓ Docker image found (cached)"));
   }
 
-  logBus.push("info", `Starting Android ${buildType.toUpperCase()} build...`);
-  console.log(chalk.cyan(`\n  Starting Android ${buildType.toUpperCase()} build...\n`));
+  logBus.push("info", `Starting Android ${strategy.env.BUILD_TYPE?.toUpperCase() ?? "APK"} build...`);
+  console.log(chalk.cyan(`\n  Starting Android build...\n`));
+
+  const containerName = `rn-build-${Date.now()}`;
+  const args = strategyToDockerArgs(strategy, projectDir, outputDir, containerName);
+
+  // Collect log lines for error analysis
+  const buildLines: string[] = [];
 
   return new Promise((resolve, reject) => {
-    const containerName = `rn-build-${Date.now()}`;
-
-    const args = [
-      "run",
-      "--rm",
-      "--name", containerName,
-      "-v", `${projectDir}:/workspace`,
-      "-v", `${outputDir}:/dist`,
-      "-e", `BUILD_TYPE=${buildType}`,
-      "-e", "CI=true",
-      IMAGE_NAME,
-      "/scripts/build-android.sh",
-    ];
-
     const proc = spawn("docker", args, { stdio: "pipe" });
 
-    proc.stdout?.on("data", (data: Buffer) => {
-      const lines = data.toString().split("\n");
-      lines.forEach((line) => {
-        const trimmed = line.trim();
-        if (!trimmed) return;
-        logBus.push("build", trimmed);
-        console.log(chalk.dim(`  ${trimmed}`));
-      });
-    });
+    const handleLine = (line: string) => {
+      if (!line.trim()) return;
+      buildLines.push(line);
+      logBus.push("build", line);
+      console.log(chalk.dim(`  ${line}`));
+    };
 
+    proc.stdout?.on("data", (data: Buffer) => {
+      data.toString().split("\n").forEach(handleLine);
+    });
     proc.stderr?.on("data", (data: Buffer) => {
-      const lines = data.toString().split("\n");
-      lines.forEach((line) => {
-        const trimmed = line.trim();
-        if (!trimmed) return;
-        // Gradle often writes progress to stderr — keep as build level
-        logBus.push("build", trimmed);
-        console.log(chalk.dim(`  ${trimmed}`));
-      });
+      data.toString().split("\n").forEach(handleLine);
     });
 
     proc.on("close", (code) => {
       if (code === 0) {
-        const artifact = findArtifact(outputDir, buildType);
+        const artifact = findArtifact(outputDir, strategy.artifactExt);
         if (artifact) {
           const artifactPath = path.join(outputDir, artifact);
           logBus.push("success", `✓ Build complete! Artifact: ${artifactPath}`);
@@ -129,9 +119,17 @@ export async function runAndroidBuild(options: DockerBuildOptions): Promise<void
         }
         resolve();
       } else {
+        // Run diagnostics
+        const report = analyzeError(buildLines);
+        if (report) {
+          console.log(formatDiagnosticReport(report));
+          logBus.push("error", `Diagnostic: [${report.category}] ${report.title}`);
+          logBus.push("error", `Suggestion: ${report.suggestion}`);
+        }
+
         const msg = `Build failed with exit code ${code}`;
         logBus.push("error", `✗ ${msg}`);
-        logBus.setPhase("failed", { error: msg });
+        logBus.setPhase("failed", { error: report ? `${report.title}: ${report.description}` : msg });
         reject(new Error(msg));
       }
     });
@@ -142,14 +140,4 @@ export async function runAndroidBuild(options: DockerBuildOptions): Promise<void
       reject(err);
     });
   });
-}
-
-function findArtifact(outputDir: string, buildType: "apk" | "aab"): string | null {
-  try {
-    const ext = buildType === "apk" ? ".apk" : ".aab";
-    const files = fs.readdirSync(outputDir);
-    return files.find((f) => f.endsWith(ext)) ?? null;
-  } catch {
-    return null;
-  }
 }

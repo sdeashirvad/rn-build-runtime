@@ -13,43 +13,45 @@ npx rn-build-runtime build
 Setting up Android builds locally is painful:
 
 - Android Studio is a **4+ GB download**
-- Android SDK, NDK, Build Tools, and Gradle all require separate installation and configuration
-- Environment variables (`ANDROID_HOME`, `JAVA_HOME`) must be set correctly
+- Android SDK, NDK, Build Tools, and Gradle require separate configuration
+- Environment variables (`ANDROID_HOME`, `JAVA_HOME`) must match exactly
 - Java version mismatches break builds silently
-- Different machines produce different builds
+- Different machines produce different outputs
 
-Most developers either give up and pay for cloud builds, or spend hours debugging `sdk.dir` issues in `local.properties`.
+Most developers either pay for cloud builds (EAS) or spend hours debugging their local setup.
 
-**rn-build-runtime abstracts all of that.**
+**rn-build-runtime abstracts all of that.** You provide your Expo project. It does the rest.
 
 ---
 
 ## How It Works
 
-You only need:
+**Requirements — nothing else:**
 
-- **Node.js** — to run the CLI
-- **Docker Desktop** — to run the reproducible build environment
+- **Node.js** — runs the CLI
+- **Docker Desktop** — runs the reproducible build environment
 
-Everything else — Android SDK, OpenJDK 17, Gradle, NDK — runs inside a Docker container that is pulled/built automatically.
+The CLI detects your Expo SDK version, automatically selects the matching JDK / Android SDK / Gradle runtime, launches a local dashboard, and streams build logs in real time.
 
 ```
 User
  ↓
 npx rn-build-runtime build
  ↓
-Node.js CLI  ────────────────────────────  Environment validation
- ↓                                          ✓ Docker detected
-Local Express Server                        ✓ Docker daemon running
- ↓                                          ✓ Expo app detected
-React Dashboard (http://localhost:4321)
+Node.js CLI
+ ├── Project Analyzer    → parse app.json, eas.json
+ ├── Dependency Resolver → detect packages, compatibility hints
+ ├── Runtime Selector    → Expo SDK 52 → JDK 17 / SDK 35 / Gradle 8.6
+ └── Build Strategy      → Docker args, env vars, volumes
+ ↓
+Local Express Server (port 4321)
+ └── React Dashboard (SSE log streaming)
  ↓
 Docker Runtime
+ └── Ubuntu 22.04 + OpenJDK 17 + Android SDK + Gradle + Node.js
+     └── expo prebuild → assembleRelease / bundleRelease
  ↓
-Android Build Environment
- (Ubuntu 22.04 + OpenJDK 17 + Android SDK 34 + Gradle 8.6)
- ↓
-APK / AAB Artifact → ./dist/
+APK / AAB → ./dist/
 ```
 
 ---
@@ -58,59 +60,112 @@ APK / AAB Artifact → ./dist/
 
 | Feature | Description |
 |---------|-------------|
-| **Dockerized builds** | Reproducible Android builds — same output on every machine |
-| **No Android Studio** | Android SDK, NDK, Gradle run inside Docker |
+| **Intelligent runtime resolution** | Automatically selects JDK, Android SDK, Gradle from Expo SDK version |
+| **No Android Studio** | Everything runs inside Docker |
+| **eas.json profile support** | `--profile production` resolves build type and env vars |
+| **Production signing** | `--keystore` flag for signed APK/AAB |
+| **Version incrementing** | `--auto-version` increments versionCode automatically |
 | **Live dashboard** | Real-time build progress at `http://localhost:4321` |
-| **Live log streaming** | Logs streamed via Server-Sent Events to terminal and browser |
-| **APK + AAB support** | Build debug/release APKs or AABs |
-| **Expo managed workflow** | First-class support for `expo prebuild` |
-| **Zero configuration** | Detects your Expo app automatically |
+| **Structured diagnostics** | Actionable error messages with root cause detection |
+| **Expo prebuild** | Full managed + prebuild workflow support |
+| **APK + AAB** | Both artifact types supported |
 
 ---
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                    Developer Machine                     │
-│                                                          │
-│  npx rn-build-runtime build                             │
-│          │                                               │
-│          ▼                                               │
-│  ┌───────────────┐    ┌──────────────────────────────┐  │
-│  │  Node.js CLI  │───▶│  Environment Validator       │  │
-│  │  (Commander)  │    │  • Docker installed?          │  │
-│  └───────┬───────┘    │  • Docker daemon running?    │  │
-│          │            │  • Expo app detected?         │  │
-│          ▼            └──────────────────────────────┘  │
-│  ┌───────────────┐                                       │
-│  │ Express Server│◀── SSE log stream                    │
-│  │  port 4321    │                                       │
-│  └───────┬───────┘                                       │
-│          │                                               │
-│          ▼                                               │
-│  ┌───────────────┐                                       │
-│  │ React Dashboard│  http://localhost:4321               │
-│  │ • Build status │                                      │
-│  │ • Live logs    │                                      │
-│  │ • Artifact path│                                      │
-│  └───────────────┘                                       │
-│                                                          │
-│  ┌─────────────────────────────────────────────────┐    │
-│  │              Docker Runtime                      │    │
-│  │                                                  │    │
-│  │  Ubuntu 22.04                                    │    │
-│  │  ├── OpenJDK 17                                  │    │
-│  │  ├── Android SDK 34                              │    │
-│  │  ├── NDK 25.2                                    │    │
-│  │  ├── Gradle 8.6                                  │    │
-│  │  ├── Node.js 20                                  │    │
-│  │  └── build-android.sh                            │    │
-│  │                                                  │    │
-│  │  Mount: /workspace ← your Expo project          │    │
-│  │  Mount: /dist      → APK/AAB output              │    │
-│  └─────────────────────────────────────────────────┘    │
-└─────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────┐
+│                      Developer Machine                       │
+│                                                              │
+│  npx rn-build-runtime build --profile production            │
+│          │                                                   │
+│          ▼                                                   │
+│  ┌─────────────────────────────────────────────────────┐    │
+│  │                   Node.js CLI                        │    │
+│  │                                                      │    │
+│  │  parsers/          app.json + eas.json parsing       │    │
+│  │  runtime-resolution/  Expo SDK → JDK/SDK/Gradle     │    │
+│  │  build-strategies/    Docker arg composition         │    │
+│  │  signing/             Local keystore mounting        │    │
+│  │  diagnostics/         Structured error analysis      │    │
+│  └───────────────────────┬─────────────────────────────┘    │
+│                          │                                   │
+│          ┌───────────────┼───────────────┐                  │
+│          ▼               ▼               ▼                   │
+│  ┌──────────────┐ ┌──────────────┐ ┌──────────────┐        │
+│  │Express Server│ │ React UI     │ │  Docker CLI  │        │
+│  │  port 4321   │ │ SSE consumer │ │  orchestrate │        │
+│  │  /events SSE │ │ live logs    │ └──────┬───────┘        │
+│  └──────────────┘ └──────────────┘        │                 │
+│                                           ▼                  │
+│                   ┌───────────────────────────────────────┐ │
+│                   │         Docker Runtime                  │ │
+│                   │  Ubuntu 22.04                          │ │
+│                   │  ├── OpenJDK 17                        │ │
+│                   │  ├── Android SDK (version-matched)     │ │
+│                   │  ├── NDK                               │ │
+│                   │  ├── Gradle (version-matched)          │ │
+│                   │  └── Node.js 20                        │ │
+│                   │                                        │ │
+│                   │  /workspace  ← your Expo project       │ │
+│                   │  /dist       → APK/AAB output          │ │
+│                   │  /signing    ← keystore (optional)     │ │
+│                   └───────────────────────────────────────┘ │
+└─────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Project Structure
+
+```
+rn-build-runtime/
+├── cli/src/
+│   ├── index.ts                 # CLI entry — Commander.js
+│   ├── commands/
+│   │   ├── build.ts             # build command orchestration
+│   │   └── doctor.ts            # environment validation command
+│   └── lib/
+│       ├── validator.ts         # Docker + Expo environment checks
+│       ├── docker-runner.ts     # Docker container execution
+│       ├── log-bus.ts           # EventEmitter log/state bus
+│       └── server-manager.ts   # dashboard server lifecycle
+├── parsers/
+│   ├── app-config-parser.ts    # app.json / app.config.js parsing
+│   └── eas-config-parser.ts    # eas.json build profile resolution
+├── runtime-resolution/
+│   ├── expo-sdk-map.ts         # SDK → JDK/Android SDK/Gradle map
+│   ├── compatibility-registry.ts # compatibility rules + checks
+│   ├── dependency-detector.ts  # package.json dependency analysis
+│   └── runtime-selector.ts    # resolution orchestration
+├── build-strategies/
+│   └── android-strategy.ts    # Docker arg composition + strategy
+├── diagnostics/
+│   └── error-analyzer.ts      # structured build error analysis
+├── signing/
+│   └── keystore-manager.ts    # local JKS keystore validation + mounting
+├── server/src/
+│   ├── index.ts               # Express server (port 4321)
+│   ├── sse.ts                 # Server-Sent Events handler
+│   └── routes.ts              # /events, /api/status, /api/logs, /api/runtime
+├── dashboard/src/
+│   ├── App.tsx                # Root — SSE consumer
+│   └── components/
+│       ├── BuildStatus.tsx    # Phase + artifact + error display
+│       ├── LogStream.tsx      # Live auto-scrolling log feed
+│       └── RuntimeInfo.tsx    # Runtime metadata panel
+├── docker/
+│   └── Dockerfile             # Ubuntu 22.04 + JDK + Android SDK + Gradle
+├── scripts/
+│   └── build-android.sh       # Build script (runs inside container)
+├── runtimes/
+│   └── android.ts             # Android runtime config constants
+├── docs/
+│   ├── compatibility.md       # Supported SDKs, packages, limitations
+│   └── local-development.md   # Full dev setup guide
+└── examples/
+    └── README.md              # Test Expo app walkthrough
 ```
 
 ---
@@ -121,177 +176,296 @@ APK / AAB Artifact → ./dist/
 |-------------|---------|-------|
 | Node.js | ≥ 18 | Required to run the CLI |
 | Docker Desktop | latest | [docker.com/products/docker-desktop](https://www.docker.com/products/docker-desktop/) |
-| Expo project | managed workflow | `npx create-expo-app` |
+| Expo project | managed or prebuild | Created with `npx create-expo-app` |
 
-**No Android Studio required.**
+**No Android Studio. No Android SDK. No JAVA_HOME configuration.**
+
+---
+
+## Supported Expo SDK Versions
+
+Runtime is selected automatically from the detected SDK version.
+
+| Expo SDK | JDK | Android SDK | Gradle |
+|----------|-----|-------------|--------|
+| 53       | 17  | 35          | 8.10   |
+| 52       | 17  | 35          | 8.6    |
+| 51       | 17  | 34          | 8.3    |
+| 50       | 17  | 34          | 8.2    |
+| 49       | 17  | 33          | 8.0    |
+| 48       | 17  | 33          | 7.6    |
+
+See [docs/compatibility.md](./docs/compatibility.md) for the full matrix.
 
 ---
 
 ## Local Development Setup
 
-### 1. Clone the repository
+### 1. Clone and install
 
 ```bash
 git clone https://github.com/yourname/rn-build-runtime
 cd rn-build-runtime
-```
 
-### 2. Install dependencies
-
-```bash
-# Root (CLI + server)
 npm install
-
-# Dashboard
 cd dashboard && npm install && cd ..
 ```
 
-### 3. Build
+### 2. Build
 
 ```bash
-# Build CLI + server (TypeScript → JavaScript)
-npm run build:server
-
-# Build dashboard (React → static files)
-npm run build:dashboard
+npm run build         # builds CLI + server + dashboard
 ```
 
-### 4. Link globally for testing
+### 3. Link for local testing
 
 ```bash
 npm link
+rn-build-runtime --version
 ```
 
-Now `rn-build-runtime` is available anywhere on your machine.
+---
+
+## Usage
+
+### Environment check (run this first)
+
+```bash
+rn-build-runtime doctor
+```
+
+```
+rn-build-runtime doctor
+
+Checking environment for: /path/to/my-expo-app
+
+Environment
+
+  ✓ Docker detected
+  ✓ Docker daemon running
+  ✓ Expo app detected: MyApp
+  ✓ Node.js detected
+
+Project
+
+  Name             : MyApp
+  Version          : 1.0.0
+  Android package  : com.mycompany.myapp
+  Expo SDK         : 52
+  Config source    : app.json
+
+Runtime Resolution
+
+  ✓ Runtime resolved
+      Expo SDK : SDK 52
+      JDK      : 17
+      SDK      : 35
+      Gradle   : 8.6
+      Node     : 20
+
+✓ Environment is ready for Android builds
+```
+
+### Standard APK build
+
+```bash
+rn-build-runtime build
+```
+
+### AAB build (for Play Store)
+
+```bash
+rn-build-runtime build --type aab
+```
+
+### Build with eas.json profile
+
+```bash
+rn-build-runtime build --profile production
+```
+
+The `production` profile is resolved from your `eas.json`:
+
+```json
+{
+  "build": {
+    "production": {
+      "android": {
+        "buildType": "aab"
+      },
+      "env": {
+        "API_URL": "https://api.yourapp.com"
+      }
+    }
+  }
+}
+```
+
+### Signed release build
+
+```bash
+rn-build-runtime build \
+  --keystore ./release-key.jks \
+  --keystore-alias release \
+  --keystore-pass mypassword
+```
+
+Generate a keystore if you don't have one:
+
+```bash
+keytool -genkeypair -v \
+  -keystore release-key.jks \
+  -keyalg RSA -keysize 2048 \
+  -validity 10000 \
+  -alias release
+```
+
+### Auto-increment version
+
+```bash
+rn-build-runtime build --auto-version
+```
+
+Increments `versionCode` in `app.json` before the build.
+
+### Full build (production, signed, auto-version)
+
+```bash
+rn-build-runtime build \
+  --type aab \
+  --profile production \
+  --auto-version \
+  --keystore ./release-key.jks \
+  --keystore-alias release \
+  --keystore-pass mypassword
+```
+
+### All options
+
+```
+Options:
+  -t, --type <type>             apk | aab  (default: apk)
+  --profile <profile>           eas.json build profile  (default: default)
+  --keystore <path>             Path to release JKS keystore
+  --keystore-alias <alias>      Key alias in keystore  (default: release)
+  --keystore-pass <password>    Keystore store password
+  --key-pass <password>         Key password (defaults to --keystore-pass)
+  --auto-version                Increment versionCode automatically
+  -o, --output <dir>            Output directory  (default: dist)
+  --no-browser                  Do not open dashboard automatically
+  -h, --help                    Display help
+```
+
+---
+
+## Intelligent Runtime Resolution
+
+`rn-build-runtime` reads your `package.json` and `app.json` to detect the Expo SDK version,
+then automatically selects matching Android toolchain versions.
+
+**You never need to configure JDK versions, Android SDK paths, or Gradle versions.**
+
+```
+Detected: Expo SDK 52
+
+Automatically resolved:
+  JDK      → 17
+  SDK      → 35
+  Gradle   → 8.6
+  Node     → 20
+```
+
+The compatibility map lives in `runtime-resolution/expo-sdk-map.ts` and is fully auditable.
+
+---
+
+## eas.json Profile Support
+
+`rn-build-runtime` reads `eas.json` build profiles **without using the EAS cloud**.
+
+Supported profile fields:
+
+| Field | Supported |
+|-------|-----------|
+| `distribution` | ✅ internal → apk, store → aab |
+| `buildType` | ✅ |
+| `env` | ✅ injected into container |
+| `releaseChannel` / `channel` | ✅ passed through |
+| `credentialsSource` | ❌ use `--keystore` instead |
+
+---
+
+## Supported Scope
+
+### ✅ Supported
+
+- Expo managed workflow
+- Expo prebuild workflow
+- Android APK + AAB
+- Expo SDK 48 – 53
+- Local keystore signing
+- eas.json build profile resolution
+- Mainstream Expo-compatible packages (see [compatibility matrix](./docs/compatibility.md))
+
+### ❌ Not Supported (MVP 1)
+
+- iOS
+- Distributed / remote builds
+- Authentication or cloud sync
+- Enterprise native SDK integrations
+- Universal bare React Native (non-Expo)
+- Advanced NDK-heavy native modules
 
 ---
 
 ## Local Testing
 
-### Create a test Expo app
-
 ```bash
+# Create test Expo app
 npx create-expo-app my-test-app --template blank-typescript
 cd my-test-app
-```
 
-### Run the build tool
+# Validate environment
+rn-build-runtime doctor
 
-```bash
-# From your Expo project root:
+# Build
 rn-build-runtime build
 ```
 
-Or with npx directly from source:
-
-```bash
-node /path/to/rn-build-runtime/dist/cli/index.js build
-```
-
-### Expected output
-
-```
-  rn-build-runtime — Android Build Runtime
-
-  Project: /Users/you/my-test-app
-  Output:  /Users/you/my-test-app/dist
-  Type:    APK
-
-  Validating environment...
-
-  ✓ Docker detected
-  ✓ Docker daemon running
-  ✓ Expo app detected: my-test-app
-
-  ✓ Dashboard running at http://localhost:4321
-
-  Starting Android APK build...
-
-  [... Gradle build output ...]
-
-  ✓ Build complete!
-  Artifact: /Users/you/my-test-app/dist/app-release.apk
-```
-
-### Options
-
-```bash
-rn-build-runtime build --type aab          # Build AAB instead of APK
-rn-build-runtime build -o ./artifacts      # Custom output directory
-rn-build-runtime build --no-browser        # Skip auto-opening dashboard
-rn-build-runtime build --help              # Show all options
-```
+Artifact saved to `./dist/app-release.apk`.
 
 ---
 
 ## npm Local Linking
-
-During development, use `npm link` to test the CLI without publishing:
 
 ```bash
 # In rn-build-runtime directory:
 npm run build
 npm link
 
-# In your test Expo project:
+# In your Expo project:
 rn-build-runtime build
 
-# When done, unlink:
+# Unlink when done:
 npm unlink -g rn-build-runtime
-```
-
-**Workflow:** edit → `npm run build:server` → test → repeat.
-
-For dashboard-only changes:
-
-```bash
-cd dashboard
-npm run dev   # Vite dev server with HMR at http://localhost:5000
 ```
 
 ---
 
 ## Docker Build Instructions
 
-### Build the runtime image
-
 ```bash
+# Build the runtime image (~10 min first time)
 docker build -t rn-build-runtime:android ./docker
-```
 
-This takes **5–10 minutes** on first build (downloading Android SDK components).
-
-### Run the image manually
-
-```bash
+# Test manually
 docker run --rm \
-  -v /absolute/path/to/expo/app:/workspace \
+  -v /absolute/path/to/expo-project:/workspace \
   -v /absolute/path/to/output:/dist \
   -e BUILD_TYPE=apk \
   rn-build-runtime:android
-```
 
-### Inspect the image
-
-```bash
-# Shell into the image for debugging
-docker run --rm -it \
-  -v /path/to/expo/app:/workspace \
-  rn-build-runtime:android bash
-
-# Check Android SDK components
-sdkmanager --list_installed
-
-# Verify Java
-java -version
-
-# Verify Gradle
-gradle --version
-```
-
-### Rebuild after Dockerfile changes
-
-```bash
+# Rebuild after Dockerfile changes
 docker build --no-cache -t rn-build-runtime:android ./docker
 ```
 
@@ -299,96 +473,79 @@ docker build --no-cache -t rn-build-runtime:android ./docker
 
 ## Publishing — npm Package
 
-### 1. Prepare for publish
-
-Ensure the package builds cleanly:
-
 ```bash
+# Verify clean build
 npm run build
-```
 
-Update `version` in `package.json`:
-
-```json
-{ "version": "1.0.1" }
-```
-
-### 2. Login to npm
-
-```bash
+# Bump version in package.json
+# then:
 npm login
-```
-
-### 3. Publish
-
-```bash
 npm publish --access public
-```
 
-### 4. Verify
-
-```bash
+# Test published package
 npx rn-build-runtime@latest build
 ```
-
-### Versioning
-
-Follow [Semantic Versioning](https://semver.org/):
-
-| Change | Version bump |
-|--------|-------------|
-| Bug fix | `1.0.0` → `1.0.1` |
-| New feature | `1.0.0` → `1.1.0` |
-| Breaking change | `1.0.0` → `2.0.0` |
 
 ---
 
 ## Publishing — Docker Image
 
-### 1. Login to Docker Hub
-
 ```bash
 docker login
-```
 
-### 2. Tag the image
-
-```bash
+# Tag
 docker tag rn-build-runtime:android yourdockerhubuser/rn-build-runtime:android-1.0.0
 docker tag rn-build-runtime:android yourdockerhubuser/rn-build-runtime:android-latest
-```
 
-### 3. Push
-
-```bash
+# Push
 docker push yourdockerhubuser/rn-build-runtime:android-1.0.0
 docker push yourdockerhubuser/rn-build-runtime:android-latest
 ```
 
-### 4. Update the CLI to pull from Docker Hub
+Update `IMAGE_NAME` in `cli/src/lib/docker-runner.ts` to pull from Docker Hub automatically.
 
-In `cli/src/lib/docker-runner.ts`, change:
+---
 
-```typescript
-const IMAGE_NAME = "yourdockerhubuser/rn-build-runtime:android-latest";
+## Diagnostics
+
+Build failures produce structured diagnostic output:
+
+```
+  ✗ Build Diagnostic Report
+  ─────────────────────────────────────────────
+  Category:   gradle error
+  Problem:    Gradle Build Failed
+
+  Details:
+  Execution failed for task ':app:compileReleaseKotlin'
+
+  Suggestion:
+  Check the full log output above for the specific Gradle task that failed.
+  Common causes: missing SDK components, incompatible plugin versions, or native dependency issues.
+  ─────────────────────────────────────────────
 ```
 
-Now the CLI will pull the image automatically — no local build required.
+Detected error categories:
+- `sdk_mismatch` — JDK or Android SDK version conflict
+- `gradle_error` — Gradle task failure with extracted cause
+- `dependency_missing` — npm package resolution failure
+- `signing_error` — keystore validation failure
+- `out_of_memory` — JVM heap exhausted
+- `network_error` — Gradle dependency download failure
+- `prebuild_error` — `expo prebuild` failure
 
 ---
 
 ## Future Roadmap
 
-This is **MVP 1** — Android-only, local builds. Future phases:
-
 | Phase | Feature |
 |-------|---------|
-| MVP 2 | **Runtime auto-detection** — detect Expo SDK version, select matching image |
-| MVP 3 | **Gradle build caching** — mount `~/.gradle` cache, drastically reduce rebuild times |
-| MVP 4 | **Distributed workers** — parallel builds across multiple containers |
-| MVP 5 | **Remote builds** — offload build to a remote server, no local Docker required |
-| MVP 6 | **Compatibility matrix** — SDK × Android API × NDK version combinations |
-| MVP 7 | **iOS support** — macOS-based remote build agents |
+| MVP 2 | **Gradle build caching** — persist `~/.gradle` across builds |
+| MVP 3 | **Multi-image runtime** — separate Docker images per SDK range |
+| MVP 4 | **Distributed workers** — parallel builds across containers |
+| MVP 5 | **Remote builds** — no local Docker required |
+| MVP 6 | **iOS support** — macOS-based remote build agents |
+| MVP 7 | **Full bare RN compatibility** — extended native module support |
 
 ---
 
@@ -400,7 +557,7 @@ This is **MVP 1** — Android-only, local builds. Future phases:
 | Server | Express.js, Server-Sent Events |
 | Dashboard | React 18, Vite |
 | Runtime | Docker, Ubuntu 22.04 |
-| Build env | OpenJDK 17, Android SDK 34, Gradle 8.6, Node.js 20 |
+| Build env | OpenJDK 17, Android SDK 34/35, Gradle 8.6, Node.js 20 |
 | Build tool | Expo CLI, `expo prebuild` |
 
 ---

@@ -1,0 +1,1 @@
+- [rn-build-runtime architecture](rn-build-runtime-arch.md) — Module-based Android build runtime; import paths from cli/src/commands/ need ../../../ to reach root modules.

@@ -4,7 +4,15 @@ import LogStream from "./components/LogStream";
 import RuntimeInfo from "./components/RuntimeInfo";
 
 export type LogLevel = "info" | "success" | "warn" | "error" | "build";
-export type BuildPhase = "idle" | "validating" | "starting" | "building" | "complete" | "failed";
+export type BuildPhase =
+  | "idle"
+  | "validating"
+  | "analyzing"
+  | "resolving"
+  | "starting"
+  | "building"
+  | "complete"
+  | "failed";
 
 export interface LogEntry {
   id: string;
@@ -13,12 +21,27 @@ export interface LogEntry {
   message: string;
 }
 
+export interface RuntimeMeta {
+  expoSdk: number | null;
+  jdk: number | null;
+  androidSdk: number | null;
+  gradle: string | null;
+  nodeVersion: string | null;
+  profile: string | null;
+  buildType: "apk" | "aab" | null;
+  signing: boolean;
+  appName: string | null;
+  appVersion: string | null;
+  androidPackage: string | null;
+}
+
 export interface BuildState {
   phase: BuildPhase;
   startedAt: string | null;
   completedAt: string | null;
   artifactPath: string | null;
   error: string | null;
+  runtimeMeta: RuntimeMeta;
 }
 
 interface AppState {
@@ -45,6 +68,12 @@ function reducer(state: AppState, action: Action): AppState {
   }
 }
 
+const emptyMeta: RuntimeMeta = {
+  expoSdk: null, jdk: null, androidSdk: null, gradle: null,
+  nodeVersion: null, profile: null, buildType: null, signing: false,
+  appName: null, appVersion: null, androidPackage: null,
+};
+
 const initialState: AppState = {
   logs: [],
   build: {
@@ -53,6 +82,7 @@ const initialState: AppState = {
     completedAt: null,
     artifactPath: null,
     error: null,
+    runtimeMeta: emptyMeta,
   },
   connected: false,
 };
@@ -67,9 +97,9 @@ export default function App() {
     function connect() {
       es = new EventSource("/events");
 
-      es.addEventListener("open", () => {
-        dispatch({ type: "SET_CONNECTED", value: true });
-      });
+      es.addEventListener("open", () =>
+        dispatch({ type: "SET_CONNECTED", value: true })
+      );
 
       es.addEventListener("log", (e) => {
         try {
@@ -93,7 +123,6 @@ export default function App() {
     }
 
     connect();
-
     return () => {
       if (retryRef.current) clearTimeout(retryRef.current);
       es?.close();
@@ -101,25 +130,30 @@ export default function App() {
   }, []);
 
   return (
-    <div style={styles.root}>
-      <header style={styles.header}>
-        <div style={styles.headerLeft}>
-          <span style={styles.logo}>⬡</span>
-          <span style={styles.title}>rn-build-runtime</span>
-          <span style={styles.subtitle}>Android Build Runtime</span>
+    <div style={s.root}>
+      <header style={s.header}>
+        <div style={s.headerLeft}>
+          <span style={s.logo}>⬡</span>
+          <span style={s.title}>rn-build-runtime</span>
+          <span style={s.subtitle}>Android Build Runtime</span>
         </div>
-        <div style={styles.headerRight}>
-          <span style={{ ...styles.dot, background: state.connected ? "#22c55e" : "#ef4444" }} />
-          <span style={styles.connLabel}>{state.connected ? "connected" : "connecting..."}</span>
+        <div style={s.headerRight}>
+          {state.build.runtimeMeta.appName && (
+            <span style={s.appBadge}>{state.build.runtimeMeta.appName}</span>
+          )}
+          <span style={{ ...s.dot, background: state.connected ? "#22c55e" : "#ef4444" }} />
+          <span style={s.connLabel}>
+            {state.connected ? "connected" : "connecting..."}
+          </span>
         </div>
       </header>
 
-      <div style={styles.body}>
-        <div style={styles.sidebar}>
+      <div style={s.body}>
+        <div style={s.sidebar}>
           <BuildStatus build={state.build} />
-          <RuntimeInfo />
+          <RuntimeInfo meta={state.build.runtimeMeta} />
         </div>
-        <div style={styles.main}>
+        <div style={s.main}>
           <LogStream logs={state.logs} />
         </div>
       </div>
@@ -127,77 +161,31 @@ export default function App() {
   );
 }
 
-const styles: Record<string, React.CSSProperties> = {
-  root: {
-    display: "flex",
-    flexDirection: "column",
-    height: "100vh",
-    overflow: "hidden",
-  },
+const s: Record<string, React.CSSProperties> = {
+  root: { display: "flex", flexDirection: "column", height: "100vh", overflow: "hidden" },
   header: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    padding: "12px 20px",
-    background: "#1e293b",
-    borderBottom: "1px solid #334155",
+    display: "flex", alignItems: "center", justifyContent: "space-between",
+    padding: "12px 20px", background: "#1e293b", borderBottom: "1px solid #334155",
     flexShrink: 0,
   },
-  headerLeft: {
-    display: "flex",
-    alignItems: "center",
-    gap: "10px",
-  },
-  logo: {
-    fontSize: "20px",
-    color: "#38bdf8",
-  },
-  title: {
-    fontSize: "15px",
-    fontWeight: "700",
-    color: "#f1f5f9",
-    letterSpacing: "-0.02em",
-  },
+  headerLeft: { display: "flex", alignItems: "center", gap: "10px" },
+  logo: { fontSize: "20px", color: "#38bdf8" },
+  title: { fontSize: "15px", fontWeight: "700", color: "#f1f5f9", letterSpacing: "-0.02em" },
   subtitle: {
-    fontSize: "11px",
-    color: "#64748b",
-    letterSpacing: "0.05em",
-    textTransform: "uppercase",
+    fontSize: "11px", color: "#64748b",
+    letterSpacing: "0.05em", textTransform: "uppercase",
   },
-  headerRight: {
-    display: "flex",
-    alignItems: "center",
-    gap: "7px",
+  headerRight: { display: "flex", alignItems: "center", gap: "10px" },
+  appBadge: {
+    fontSize: "11px", color: "#94a3b8", background: "#0f172a",
+    padding: "2px 8px", borderRadius: "4px", border: "1px solid #1e293b",
   },
-  dot: {
-    width: "8px",
-    height: "8px",
-    borderRadius: "50%",
-    display: "inline-block",
-  },
-  connLabel: {
-    fontSize: "11px",
-    color: "#94a3b8",
-  },
-  body: {
-    display: "flex",
-    flex: 1,
-    overflow: "hidden",
-  },
+  dot: { width: "8px", height: "8px", borderRadius: "50%", display: "inline-block" },
+  connLabel: { fontSize: "11px", color: "#94a3b8" },
+  body: { display: "flex", flex: 1, overflow: "hidden" },
   sidebar: {
-    width: "280px",
-    flexShrink: 0,
-    borderRight: "1px solid #1e293b",
-    display: "flex",
-    flexDirection: "column",
-    gap: "0",
-    overflowY: "auto",
-    background: "#0f172a",
+    width: "290px", flexShrink: 0, borderRight: "1px solid #1e293b",
+    display: "flex", flexDirection: "column", overflowY: "auto", background: "#0f172a",
   },
-  main: {
-    flex: 1,
-    overflow: "hidden",
-    display: "flex",
-    flexDirection: "column",
-  },
+  main: { flex: 1, overflow: "hidden", display: "flex", flexDirection: "column" },
 };
